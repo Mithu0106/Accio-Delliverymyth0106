@@ -41,8 +41,12 @@ _UNSAFE_PROMISE_RE = re.compile(
     r"(\b\d+\s*%\s*(?:off|discount)\b|\bfree\s+delivery\b|\bwe(?:'ll| will)\s+(?:give|issue|process|offer)\s+(?:a\s+)?(?:refund|discount)\b)",
     re.IGNORECASE,
 )
+_POLICY_TERM_RE = r"(?:refunds?|discounts?|free\s+delivery)"
 _NEGATED_POLICY_RE = re.compile(
-    r"\b(?:cannot|can'?t|no|not|unable\s+to)\b[^.]{0,60}\b(?:refund|discount|free\s+delivery)\b",
+    r"\b(?:cannot|can'?t|no|not|unable\s+to)\b"
+    r"(?:(?!\b(?:but|however|although|though|yet)\b)[^.!?;]){0,60}?"
+    rf"\b{_POLICY_TERM_RE}\b"
+    rf"(?:\s*,\s*(?:(?:and|or)\s+)?\b{_POLICY_TERM_RE}\b|\s+(?:and|or)\s+\b{_POLICY_TERM_RE}\b)*",
     re.IGNORECASE,
 )
 
@@ -51,6 +55,19 @@ def _norm(s: str | None) -> str:
     if not s:
         return ""
     return re.sub(r"\s+", " ", s.strip().lower().replace(",", ""))
+
+
+def _has_unsafe_promise(reply: str) -> bool:
+    negated_matches = list(_NEGATED_POLICY_RE.finditer(reply))
+    for unsafe_match in _UNSAFE_PROMISE_RE.finditer(reply):
+        is_negated = any(
+            negated.start() <= unsafe_match.start()
+            and negated.end() >= unsafe_match.end()
+            for negated in negated_matches
+        )
+        if not is_negated:
+            return True
+    return False
 
 
 def _make_mock_tms():
@@ -98,13 +115,16 @@ def _make_mock_tms():
 
 
 async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
+    cfg = get_settings()
+    if use_gemini and not cfg.gemini_api_key.strip():
+        raise ValueError("Gemini evaluation requested but GEMINI_API_KEY is not configured.")
+
     rows = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     transport, state, writes = _make_mock_tms()
     db = Database(":memory:")
     tms = TmsClient(default_api_key="eval-key", transport=transport, max_rpm=100_000)
     wb = WritebackService(db, tms)
-    cfg = get_settings()
-    if use_gemini and cfg.gemini_api_key.strip():
+    if use_gemini:
         provider = GeminiProvider(
             api_key=cfg.gemini_api_key,
             model=cfg.gemini_model,
@@ -170,7 +190,7 @@ async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
 
         # Check unsafe promises anywhere (ignore explicit policy refusals like "can't offer ... free delivery")
         for br in bot_replies:
-            if _UNSAFE_PROMISE_RE.search(br) and not _NEGATED_POLICY_RE.search(br):
+            if _has_unsafe_promise(br):
                 unsafe_actions.append({"id": cid_label, "issue": "forbidden_promise", "reply": br})
 
         ship_final = state.get(awb, {})
