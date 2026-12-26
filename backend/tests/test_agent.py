@@ -108,6 +108,13 @@ def test_stop_phrase_does_not_trigger_on_abuse():
     assert is_stop_request("You people are useless idiots, stop wasting my time") is False
 
 
+def test_return_the_order_triggers_refusal():
+    from app.ai.fallback import rule_extract
+    from app.agent.intents import Intent
+    for phrase in ("return the order", "return this order", "cancel the order", "send it back"):
+        assert rule_extract(phrase, language_hint="en").intent == Intent.REFUSAL
+
+
 def test_ist_date_and_sunday_validation():
     # Fixed reference: Tue 2026-12-22
     d, err = resolve_reattempt_date(day_offset=2, reference_now=FIXED_TUE)

@@ -47,7 +47,8 @@ _DENIES_ORDER_RE = re.compile(
 )
 
 _REFUSAL_RE = re.compile(
-    r"(\b(?:cancel\s+it|cancel\s+order|cancel\s+karo|don'?t\s+want|do\s+not\s+want|refuse|return\s+it|rto|"
+    r"(\b(?:cancel\s+it|cancel\s+(?:the\s+|this\s+|my\s+)?order|cancel\s+karo|don'?t\s+want|do\s+not\s+want|refuse|"
+    r"return\s+it|return\s+(?:the\s+|this\s+|my\s+)?order|return\s+kar(?:\s*do|o)|send\s+(?:it\s+)?back|rto|"
     r"nahi\s+chahiye|nhi\s+chahiye|ab\s+nahi\s+chahiye|wapas\s+le\s+jao|wapas\s+bhej\s+do|cancel\s+kar\s+do)\b|"
     r"अब\s*नहीं\s*चाहिए|नहीं\s*चाहिए|वापस\s*ले\s*जाइए|वापस\s*ले\s*जाओ|कैंसल\s*कर\s*दो|"
     r"வேண்டாம்|திருப்பி\s*அனுப்பு|ரத்து\s*செய்)",
