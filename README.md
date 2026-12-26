@@ -68,9 +68,9 @@ Set `GEMINI_API_KEY` in `.env` (never commit this file).
 backend\.venv\Scripts\python eval\run_eval.py
 ```
 
-The rules-only engine passes 300/300 supplied sample conversations (first run: 259/300).
+The rules-only engine passes 300/300 supplied sample conversations (first run: 259/300). GEMINI tested on ambiguous messages 
 
-**Read this score with care:** the rules were tuned on these same samples, and Gemini was not tested with a real key. Accuracy on unseen messages is unknown.
+**Read this score with care:** the rules were tuned on these same samples, and Gemini was tested with a real key on unseen messages .
 
 ## Known limitations
 
