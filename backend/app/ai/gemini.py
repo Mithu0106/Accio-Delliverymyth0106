@@ -5,8 +5,10 @@ receives ONLY PII-masked text, tracks token usage for INR cost estimation,
 and falls back cleanly to FallbackProvider on quota/network errors.
 """
 
+import asyncio
 import json
 import logging
+import time
 
 import httpx
 
@@ -58,16 +60,22 @@ class GeminiProvider(LLMProvider):
         self,
         *,
         api_key: str,
-        model: str = "gemini-2.5-flash",
-        input_rate_per_1m: float = 25.0,
-        output_rate_per_1m: float = 200.0,
+        model: str = "gemini-3.5-flash-lite",
+        input_rate_per_1m: float = 25.5,
+        output_rate_per_1m: float = 212.5,
         timeout_seconds: float = 10.0,
+        min_interval_seconds: float = 0.0,
+        max_retries: int = 1,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.api_key = api_key.strip()
         self.model = model
         self.input_rate_per_1m = input_rate_per_1m
         self.output_rate_per_1m = output_rate_per_1m
+        self.min_interval_seconds = min_interval_seconds
+        self.max_retries = max_retries
+        self._last_call_ts = 0.0
+        self._pace_lock = asyncio.Lock()
         self._fallback = FallbackProvider()
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
@@ -113,8 +121,24 @@ class GeminiProvider(LLMProvider):
         headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
 
         try:
-            resp = await self._client.post(url, json=body, headers=headers)
-            if resp.status_code != 200:
+            resp = None
+            for attempt in range(self.max_retries + 1):
+                if self.min_interval_seconds > 0:
+                    async with self._pace_lock:
+                        wait = self.min_interval_seconds - (time.monotonic() - self._last_call_ts)
+                        if wait > 0:
+                            await asyncio.sleep(wait)
+                        self._last_call_ts = time.monotonic()
+                resp = await self._client.post(url, json=body, headers=headers)
+                if resp.status_code == 200:
+                    break
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    delay = max(1.5, self.min_interval_seconds) * (attempt + 1)
+                    if resp.status_code == 429:
+                        delay = max(delay, 6.0)
+                    logger.warning("Gemini API returned HTTP %d (attempt %d); retrying in %.1fs", resp.status_code, attempt + 1, delay)
+                    await asyncio.sleep(delay)
+                    continue
                 logger.warning("Gemini API returned HTTP %d; using fallback", resp.status_code)
                 return await self._fallback.extract_intent(
                     masked_text=masked_text,
@@ -122,6 +146,7 @@ class GeminiProvider(LLMProvider):
                     language_hint=language_hint,
                     conversation_state=conversation_state,
                 )
+            assert resp is not None
             data = resp.json()
             text = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(text)

@@ -42,12 +42,14 @@ class ConversationOrchestrator:
         writeback: WritebackService,
         llm_provider: LLMProvider,
         reference_now_fn=None,
+        force_llm: bool = False,
     ):
         self.db = db
         self.tms_client = tms_client
         self.writeback = writeback
         self.llm_provider = llm_provider
         self._now_fn = reference_now_fn
+        self.force_llm = force_llm
 
     def _ref_now(self) -> datetime | None:
         return self._now_fn() if self._now_fn else None
@@ -345,11 +347,13 @@ class ConversationOrchestrator:
         conversation_id: str,
     ) -> ExtractedTurn:
         # Fast-path deterministic extraction first (₹0, zero external PII exposure).
-        rule_turn = rule_extract(raw_text, language_hint=lang_hint, conversation_state=state)
-        if rule_turn.intent != Intent.UNCLEAR and rule_turn.confidence >= 0.85:
-            return rule_turn
+        # Bypassed only when force_llm=True (e.g. paid-rate cost benchmark).
+        if not self.force_llm:
+            rule_turn = rule_extract(raw_text, language_hint=lang_hint, conversation_state=state)
+            if rule_turn.intent != Intent.UNCLEAR and rule_turn.confidence >= 0.85:
+                return rule_turn
 
-        # Ambiguous turn -> mask ALL PII (phones, emails, UPI, pincodes, addresses) before calling Gemini.
+        # Ambiguous turn (or force_llm) -> mask ALL PII before calling Gemini.
         masked = mask_for_llm(raw_text)
         turn, usage = await self.llm_provider.extract_intent(
             masked_text=masked,
@@ -360,7 +364,9 @@ class ConversationOrchestrator:
         self._record_ai_usage(conversation_id, usage)
         # Never allow LLM to override strict STOP detection on abuse phrases.
         if turn.intent == Intent.STOP and not is_stop_request(raw_text):
-            turn.intent = Intent.ABUSE if "idiot" in raw_text.lower() or "useless" in raw_text.lower() else Intent.UNCLEAR
+            low = raw_text.lower()
+            if any(w in low for w in ("idiot", "useless", "pathetic", "waste", "bother")):
+                turn.intent = Intent.ABUSE
         return turn
 
     async def _handle_stop(

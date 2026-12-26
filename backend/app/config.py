@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     # AI Provider ("gemini" | "fallback")
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # Database: set DATABASE_URL (Neon / Supabase Postgres) for production persistence;
     # falls back to local SQLite (DATABASE_PATH) when DATABASE_URL is empty.
@@ -34,9 +34,10 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Estimated cost rates (INR per 1M tokens) for operations reporting
-    gemini_input_inr_per_1m: float = 25.0
-    gemini_output_inr_per_1m: float = 200.0
+    # Paid-tier cost rates (INR per 1M tokens) for operations reporting.
+    # Gemini 3.5 Flash-Lite paid tier: $0.30/1M input, $2.50/1M output (~₹85/USD).
+    gemini_input_inr_per_1m: float = 25.5
+    gemini_output_inr_per_1m: float = 212.5
 
     @property
     def cors_origin_list(self) -> list[str]:

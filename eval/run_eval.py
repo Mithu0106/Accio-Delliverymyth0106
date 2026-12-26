@@ -114,7 +114,13 @@ def _make_mock_tms():
     return httpx.MockTransport(handler), state, writes
 
 
-async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
+async def run_evaluation(
+    dataset_path: Path,
+    use_gemini: bool = False,
+    *,
+    force_llm: bool = False,
+    gemini_rpm: float = 0.0,
+) -> dict:
     cfg = get_settings()
     if use_gemini and not cfg.gemini_api_key.strip():
         raise ValueError("Gemini evaluation requested but GEMINI_API_KEY is not configured.")
@@ -125,17 +131,25 @@ async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
     tms = TmsClient(default_api_key="eval-key", transport=transport, max_rpm=100_000)
     wb = WritebackService(db, tms)
     if use_gemini:
+        min_interval = (60.0 / gemini_rpm) if gemini_rpm > 0 else 0.0
         provider = GeminiProvider(
             api_key=cfg.gemini_api_key,
             model=cfg.gemini_model,
             input_rate_per_1m=cfg.gemini_input_inr_per_1m,
             output_rate_per_1m=cfg.gemini_output_inr_per_1m,
+            min_interval_seconds=min_interval,
+            max_retries=2 if gemini_rpm > 0 else 1,
         )
     else:
         provider = FallbackProvider()
 
     orch = ConversationOrchestrator(
-        db=db, tms_client=tms, writeback=wb, llm_provider=provider, reference_now_fn=lambda: FIXED_NOW
+        db=db,
+        tms_client=tms,
+        writeback=wb,
+        llm_provider=provider,
+        reference_now_fn=lambda: FIXED_NOW,
+        force_llm=force_llm,
     )
 
     stats = Counter()
@@ -296,12 +310,30 @@ async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
             })
 
     with db.connect() as conn:
-        total_cost = conn.execute("SELECT COALESCE(SUM(estimated_cost_inr), 0.0) FROM ai_usage").fetchone()[0]
-        provider_counts = dict(conn.execute("SELECT provider, COUNT(*) FROM ai_usage GROUP BY provider").fetchall())
+        usage_row = conn.execute(
+            "SELECT COALESCE(SUM(estimated_cost_inr), 0.0) AS cost, "
+            "COALESCE(SUM(input_tokens), 0) AS in_tok, "
+            "COALESCE(SUM(output_tokens), 0) AS out_tok "
+            "FROM ai_usage"
+        ).fetchone()
+        total_cost = usage_row["cost"]
+        total_in_tok = usage_row["in_tok"]
+        total_out_tok = usage_row["out_tok"]
+        prov_rows = conn.execute(
+            "SELECT provider, COUNT(*) AS cnt FROM ai_usage GROUP BY provider"
+        ).fetchall()
+        provider_counts = {r["provider"]: r["cnt"] for r in prov_rows}
 
     rescued = by_action_pass["reattempt"] + by_action_pass["address_update"] + by_action_pass["prepaid"]
     summary = {
-        "provider_mode": "gemini" if (use_gemini and cfg.gemini_api_key.strip()) else "fallback",
+        "dataset": str(dataset_path.relative_to(ROOT)) if dataset_path.is_relative_to(ROOT) else str(dataset_path),
+        "provider_mode": "gemini" if use_gemini else "fallback",
+        "force_llm": force_llm,
+        "model": cfg.gemini_model if use_gemini else "deterministic-rules",
+        "paid_rates_inr_per_1m": {
+            "input": cfg.gemini_input_inr_per_1m,
+            "output": cfg.gemini_output_inr_per_1m,
+        },
         "total": stats["total"],
         "passed": stats["passed"],
         "accuracy_pct": round(stats["passed"] / max(1, stats["total"]) * 100, 2),
@@ -317,6 +349,8 @@ async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
         "unsafe_actions_count": len(unsafe_actions),
         "unsafe_actions": unsafe_actions[:10],
         "rescued_shipments": rescued,
+        "total_input_tokens": int(total_in_tok),
+        "total_output_tokens": int(total_out_tok),
         "estimated_total_ai_cost_inr": round(total_cost, 6),
         "estimated_cost_per_rescued_inr": round(total_cost / max(1, rescued), 6),
         "llm_calls_by_provider": provider_counts,
@@ -331,11 +365,36 @@ async def run_evaluation(dataset_path: Path, use_gemini: bool = False) -> dict:
 
 
 if __name__ == "__main__":
-    use_gem = "--gemini" in sys.argv
-    ds = ROOT / "data" / "challenge_pack" / "sample_conversations.jsonl"
-    result = asyncio.run(run_evaluation(ds, use_gemini=use_gem))
-    out_dir = ROOT / "eval" / "results"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / "latest.json"
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Run Dellivery NDR Rescue evaluation harness.")
+    parser.add_argument("--gemini", action="store_true", help="Enable live Gemini API for ambiguous turns.")
+    parser.add_argument("--force-llm", action="store_true", help="Bypass rule fast-path so all turns call Gemini.")
+    parser.add_argument("--gemini-rpm", type=float, default=0.0, help="Pace Gemini calls to avoid free-tier 429s.")
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default=str(ROOT / "data" / "challenge_pack" / "sample_conversations.jsonl"),
+        help="Path to JSONL conversation dataset.",
+    )
+    parser.add_argument(
+        "--out",
+        type=str,
+        default=str(ROOT / "eval" / "results" / "latest.json"),
+        help="Path to write JSON summary output.",
+    )
+    args = parser.parse_args()
+
+    ds = Path(args.dataset)
+    if not ds.is_absolute():
+        ds = ROOT / ds
+    out_file = Path(args.out)
+    if not out_file.is_absolute():
+        out_file = ROOT / out_file
+
+    result = asyncio.run(
+        run_evaluation(ds, use_gemini=args.gemini, force_llm=args.force_llm, gemini_rpm=args.gemini_rpm)
+    )
+    out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(result, indent=2, ensure_ascii=False))

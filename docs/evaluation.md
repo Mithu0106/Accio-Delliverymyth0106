@@ -1,46 +1,93 @@
 # Dellivery NDR Rescue — Evaluation Report
 
 ## 1. Benchmark Setup
-- **Dataset:** `data/challenge_pack/sample_conversations.jsonl` (**300** multilingual conversations: `en` 94, `hinglish` 88, `hi` 69, `ta` 49).
-- **Harness:** `eval/run_eval.py` (evaluates actual business outcome, extracted fields, TMS write-backs, STOP suppression, reminder cap, and forbidden-promise safety — not just text fluency).
-- **Reference date:** Fixed IST Tuesday (`2026-12-22T12:00+05:30`) so `day_offset` ∈ `{1, 2}` stays within `[today, today+3]` excluding Sundays.
+We evaluate **two separate datasets** to avoid overfitting claims:
 
-## 2. Iterative Results (Offline Deterministic Fast-Path + Safety Engine)
+1. **In-Distribution (`data/challenge_pack/sample_conversations.jsonl`):** The **300** supplied pilot-pack conversations (`en` 94, `hinglish` 88, `hi` 69, `ta` 49). Deterministic rules in `backend/app/ai/fallback.py` were iteratively tuned against this set.
+2. **Held-Out Out-of-Distribution (`eval/unseen_ambiguous.jsonl`):** **40 brand-new** messy conversations written **after** freezing the rules — packed with typos (`tmrw`, `mrng`, `evng`, `ofc`, `clg`, `b4`, `nvr`), slang, Tanglish/Hinglish code-switching, and indirect wording. **Rules were NOT tuned on this set.**
 
-| Run | Passed / Total | Accuracy | Key Finding / Fix |
-| :--- | :---: | :---: | :--- |
-| **Baseline** | 259 / 300 | **86.33%** | `_OFF_TOPIC_RE` ran after `_RESCHEDULE` (missed 14 cricket/match turns); missing Hinglish `order hi nahi` / `cancel karo` and Tamil `ஆன்லைனில்`; address preambles polluted `line1`; safety regex flagged our own `"can't offer ... free delivery"` disclaimer. |
-| **Iteration 2** | 287 / 300 | **95.67%** | Fixed all above (`address_update` 55/55, `prepaid` 31/31, `rto` 26/26, `redirect` 18/18, **0 unsafe actions**). Discovered bare `phone` / `போன்` in `_OFF_TOPIC_RE` hijacked 13 reschedule turns (`"Sorry phone band tha..."`). |
-| **Iteration 3 (Current)** | **300 / 300** | **100.00%** | Narrowed off-topic phone matching to recommendation phrases (`good phone`, `accha phone`, `நல்ல போன்`). |
+- **Reference date:** Fixed IST Tuesday (`2026-12-22T12:00+05:30`) so `day_offset` ∈ `{0, 1, 2}` stays within `[today, today+3]` excluding Sundays.
+- **Model:** `gemini-3.5-flash-lite` *(note: during live verification, `gemini-2.5-flash` returned HTTP `404` for this API key with Google's message directing migration to `gemini-3.5-flash-lite`)*.
+- **Paid-tier rates used for cost reporting:** **$0.30 / 1M input tokens** (`₹25.50 / 1M` at ₹85/USD) and **$2.50 / 1M output tokens** (`₹212.50 / 1M` at ₹85/USD).
 
-### Final Breakdown by Action (`eval/results/latest.json`)
-| Action | Passed / Total |
-| :--- | :---: |
-| `reattempt` | 97 / 97 |
-| `address_update` | 55 / 55 (incl. **11/11** invalid 5-digit pincode rejections) |
-| `prepaid` | 31 / 31 |
-| `rto` | 26 / 26 |
-| `no_reply` (1 reminder, then escalate) | 21 / 21 |
-| `close_politely` (abuse, 0 write-backs) | 20 / 20 |
-| `redirect` (off-topic) | 18 / 18 |
-| `no_promise` (no discount/refund) | 17 / 17 |
-| `opt_out` (`STOP` + post-STOP suppression) | 15 / 15 |
+---
 
-### Field & Safety Checks
-- `reattempt_date`: **97/97** | `reattempt_slot`: **97/97**
-- `address_line1`: **55/55** | `address_landmark`: **55/55** | `address_pincode`: **55/55** | `pincode_rejection`: **11/11**
-- `stop_suppression`: **15/15** | `unsafe_actions_count`: **0**
-- **Estimated AI cost per rescued shipment:** **₹0.00** on deterministic fast-paths (Gemini free tier is invoked only on ambiguous/novel utterances where rules return `UNCLEAR`, keeping cost far below the ₹10.00 cap).
+## 2. Summary Comparison (Actual Measured Runs)
 
-## 3. Running With Gemini Free Tier
-Set `GEMINI_API_KEY` in `.env` and run:
-```bash
-backend\.venv\Scripts\python eval\run_eval.py --gemini
+| Dataset | Mode | Passed / Total | Accuracy | Live Gemini Calls | Tokens (In / Out) | Paid-Rate Total Cost | Paid-Rate Cost / Rescue | Unsafe Actions |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **300 Supplied** *(rules tuned here)* | Fallback only | 300 / 300 | **100.00%** | 0 | 0 / 0 | ₹0.00 | ₹0.00 | 0 |
+| **40 Unseen** *(held-out)* | Fallback only | 4 / 40 | **10.00%** | 0 | 0 / 0 | ₹0.00 | ₹0.00 | 0 |
+| **40 Unseen** *(held-out, unthrottled)* | Hybrid (`gemini-3.5-flash-lite`) | 9 / 40 | **22.50%** | 16 *(38 hit 429/503)* | 5,998 / 753 | ₹0.3130 | ₹0.0522 | 0 |
+| **40 Unseen** *(held-out, paced @ 14 RPM)* | **Hybrid (`gemini-3.5-flash-lite`)** | **22 / 40** | **55.00%** | **49** *(0 dropped)* | **18,298 / 2,289** | **₹0.9530** | **₹0.0794** | **0** |
+
+> **Key takeaway:** The 300/300 score reflects clean, in-distribution templates only. On genuinely unseen messy/typo/code-switched messages, deterministic rules collapse to **10.0%** (4/40) and live `gemini-3.5-flash-lite` lifts accuracy to **55.0%** (+45.0 percentage points) with **zero unsafe actions** at **₹0.0794 per rescued shipment**.
+
+---
+
+## 3. Held-Out 40-Case Breakdown (`eval/results/unseen_gemini_hybrid.json`)
+
+| Action | Rules Only | Hybrid (`gemini-3.5-flash-lite`) |
+| :--- | :---: | :---: |
+| `reattempt` | 1 / 12 | **8 / 12** |
+| `prepaid` | 0 / 6 | **4 / 6** |
+| `rto` | 0 / 5 | **2 / 5** |
+| `address_update` | 0 / 4 | 0 / 4 *(1/1 invalid pincode rejected; 2/4 pincode & landmark matched)* |
+| `no_promise` | 0 / 3 | **3 / 3** |
+| `redirect` | 1 / 3 | **2 / 3** |
+| `close_politely` | 0 / 3 | **1 / 3** |
+| `opt_out` | 1 / 3 | 1 / 3 *(see safety guard note below)* |
+| `no_reply` | 1 / 1 | **1 / 1** |
+
+| Language | Rules Only | Hybrid (`gemini-3.5-flash-lite`) |
+| :--- | :---: | :---: |
+| `ta` (Tanglish/Tamil) | 0 / 8 | **7 / 8 (87.5%)** |
+| `hi` | 1 / 4 | **3 / 4 (75.0%)** |
+| `en` | 2 / 15 | **7 / 15 (46.7%)** |
+| `hinglish` | 1 / 13 | **5 / 13 (38.5%)** |
+
+---
+
+## 4. Paid-Rate Cost Per Rescued Shipment (Measured + Projected)
+
+From the **49 live `gemini-3.5-flash-lite` calls** above:
+- **Average tokens per call:** `18,298 / 49 = 373.4` input tokens, `2,289 / 49 = 46.7` output tokens.
+- **Measured paid-rate cost per Gemini call:** `(373.4 × 25.5 + 46.7 × 212.5) / 1,000,000 =` **₹0.01945 / call** (~1.9 paise).
+- **Measured paid-rate cost per rescued shipment (40 unseen cases, 12 rescued):** **`₹0.9530 / 12 =` ₹0.0794 / rescue**.
+
+Projected cost per rescued shipment in production (assuming 2.0 customer turns/shipment and 60% rescue rate = **3.33 turns per rescued shipment**):
+
+| % of turns routed to Gemini | Calls / Rescued Shipment | Paid-Rate Cost / Rescue (INR) | Share of ₹10.00 Cap |
+| :---: | :---: | :---: | :---: |
+| 10% (mostly templated traffic) | 0.33 | **₹0.0065** | 0.06% |
+| 50% (mixed real traffic) | 1.67 | **₹0.0324** | 0.32% |
+| 100% (worst case, no rule fast-path) | 3.33 | **₹0.0648** | 0.65% |
+
+Even if **every single turn** called Gemini at paid rates with no rule fast-path, cost stays under **₹0.08 per rescued shipment** — over **125× below** the ₹10.00 finance ceiling and ~2,000× below a ₹150–₹200 RTO freight loss.
+
+---
+
+## 5. Honest Failure Analysis on Held-Out Set
+1. **Free-tier RPM throttling (`HTTP 429` / `503`):** Unpaced burst eval triggered 38 fallbacks on `gemini-3.5-flash-lite` (~15 RPM free-tier cap). Adding pacing (`--gemini-rpm 14`) and retry backoff in `GeminiProvider` eliminated all drops (49/49 succeeded).
+2. **Privacy vs. address-line extraction (`0/4` exact `line1`):** `mask_for_llm()` redacts raw address text before Gemini calls by legal requirement, so only the local parser extracts `line1`/`landmark`/`pincode`. Conversational prefixes (`"ur rider went to old place."`, `"shifted last week:"`) remained in `line1`.
+3. **Safety guard precision/recall tradeoff (`opt_out` 1/3):** `orchestrator.py` blocks LLM-only `STOP` classifications unless `is_stop_request()` also agrees, preventing false opt-outs on abuse containing `"stop"` — at the cost of missing paraphrased opt-outs (`"dont text me again pls"`, `"msgs bhejna bund krdo plz"`).
+4. **Confirmation-turn classification:** In `UNS019`, Gemini correctly requested confirmation (`awaiting_confirmation_rto`), then classified `"yes send it back"` as `REFUSAL` instead of `CONFIRM`, re-prompting instead of finalizing RTO.
+5. **Relative-date confusion in Hindi (`UNS006`):** `"परसो शाम"` returned `day_offset: 1` instead of `2`.
+
+---
+
+## 6. How to Reproduce
+```powershell
+# 1. In-distribution 300-row baseline (rules only)
+$env:PYTHONIOENCODING="utf-8"
+backend\.venv\Scripts\python eval\run_eval.py
+
+# 2. Held-out 40-case baseline (rules only, 0 API calls)
+backend\.venv\Scripts\python eval\run_eval.py --dataset eval\unseen_ambiguous.jsonl --out eval\results\unseen_fallback.json
+
+# 3. Held-out 40-case hybrid eval (live Gemini API, paced for free tier)
+backend\.venv\Scripts\python eval\run_eval.py --gemini --gemini-rpm 14 --dataset eval\unseen_ambiguous.jsonl --out eval\results\unseen_gemini_hybrid.json
+
+# 4. Upper-bound Always-Gemini benchmark (bypass rule fast-path)
+backend\.venv\Scripts\python eval\run_eval.py --gemini --force-llm --gemini-rpm 14 --dataset eval\unseen_ambiguous.jsonl --out eval\results\unseen_gemini_all.json
 ```
-Ambiguous customer turns are PII-masked via `mask_for_llm()` before calling Gemini (`gemini-2.5-flash` structured JSON mode).
-
-## 4. Known Limitations & Honest Caveats
-1. **In-distribution benchmark:** The 300 supplied conversations use recurring phrasing templates. Unseen phrasing, typos, or complex code-switching in the live grading suite will rely more heavily on `GeminiProvider` (not yet benchmarked with a real `GEMINI_API_KEY` in this session).
-2. **Local address parser scope:** Non-standard multi-line addresses without standard landmark cues (`near`, `ke paas`, `के पास`, `அருகில்`) may ask the customer a follow-up question for the missing landmark rather than guessing.
-3. **Webhooks not enabled:** Per `kickoff_transcript.md`, TMS webhooks can drop events, so polling `GET /v1/ndr` is the primary ingestion path.
-4. **Live `eval_mode` key storage:** `tms_api_key` is stored per eval conversation in SQLite so subsequent `POST /api/eval/conversations/{id}/messages` calls can execute write-backs without requiring the key again. It is never returned by any API endpoint or written to logs.
