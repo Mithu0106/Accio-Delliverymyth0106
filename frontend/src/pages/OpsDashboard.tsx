@@ -337,6 +337,35 @@ export default function OpsDashboard({ onOpenCustomerChat }: Props) {
                   ))}
                 </ul>
               </div>
+
+              {detail.outbox && detail.outbox.length > 0 && (
+                <div>
+                  <h4 style={{ margin: "0 0 8px 0", fontSize: 13 }}>
+                    Write-Back Outbox (Idempotency)
+                  </h4>
+                  <ul className="timeline">
+                    {detail.outbox.map((o) => (
+                      <li key={o.idempotency_key}>
+                        <strong>{o.action.toUpperCase()}</strong>{" "}
+                        <span
+                          className={`badge badge-${o.status === "verified" || o.status === "succeeded" ? "resolved" : o.status === "failed" ? "rto" : "open"}`}
+                        >
+                          {o.status}
+                        </span>{" "}
+                        <span style={{ color: "var(--muted)" }}>
+                          • {o.attempts} attempt{o.attempts === 1 ? "" : "s"}
+                        </span>
+                        <div style={{ color: "var(--muted)", fontFamily: "monospace", fontSize: 11 }}>
+                          {o.idempotency_key}
+                        </div>
+                        {o.last_error && (
+                          <div style={{ color: "var(--danger)", fontSize: 11 }}>{o.last_error}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </div>

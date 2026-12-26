@@ -48,6 +48,8 @@ def create_app(
             model=cfg.gemini_model,
             input_rate_per_1m=cfg.gemini_input_inr_per_1m,
             output_rate_per_1m=cfg.gemini_output_inr_per_1m,
+            min_interval_seconds=0.5,
+            max_retries=2,
         )
         owns_provider = True
     else:

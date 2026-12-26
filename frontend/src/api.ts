@@ -60,9 +60,19 @@ export interface TimelineEvent {
   event_at: string;
 }
 
+export interface OutboxItem {
+  idempotency_key: string;
+  action: string;
+  status: string;
+  attempts: number;
+  last_error?: string | null;
+  updated_at: string;
+}
+
 export interface ShipmentDetail {
   shipment: ShipmentSummary;
   timeline: TimelineEvent[];
+  outbox?: OutboxItem[];
   conversations: Array<{
     id: string;
     language: string;

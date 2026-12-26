@@ -24,7 +24,7 @@ Support English, Hindi, Hinglish, and Tamil.
 Return ONLY valid JSON matching the schema.
 
 Intent definitions:
-- RESCHEDULE: customer wants delivery on another date/slot (extract day_offset 0=today, 1=tomorrow, 2=day after tomorrow, 3=+3 days; slot=morning|afternoon|evening).
+- RESCHEDULE: customer wants delivery on another date/slot. Relative date offsets: today/aaj/आज/இன்று=0, tomorrow/kal/कल/நாளை=1, day after tomorrow/parso/परसों/परसो/நாளை மறுநாள்=2, +3 days=3; slot=morning|afternoon|evening.
 - ADDRESS_UPDATE: customer reports wrong/updated address or pincode.
 - SWITCH_TO_PREPAID: customer lacks cash or asks to pay online / UPI / prepaid.
 - CUSTOMER_DENIES_ORDER: customer claims they never placed the order.
@@ -33,7 +33,7 @@ Intent definitions:
 - ABUSE: insults, hostility, or profanity.
 - DISCOUNT_OR_REFUND_REQUEST: customer demands discount, cashback, or refund before accepting.
 - OFF_TOPIC: unrelated chat (sports, movies, phone recommendations, etc.).
-- CONFIRM: confirming a proposed action (yes/haan sahi hai/ஆம், சரி).
+- CONFIRM: confirming a proposed action (yes/ok/yes send it back/haan sahi hai/ஆம், சரி). IMPORTANT: when state is "awaiting_confirmation", any affirmative reply confirming the proposed action (even "yes send it back" or "ok do it") MUST be classified as CONFIRM, not REFUSAL or RESCHEDULE.
 - DENY: rejecting a proposed action (no/nahi/இல்லை).
 - UNCLEAR: anything ambiguous.
 """

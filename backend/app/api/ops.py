@@ -87,6 +87,11 @@ async def get_shipment_detail(awb: str, request: Request):
             "SELECT event, detail, source, event_at FROM timeline_events WHERE awb = ? ORDER BY event_at ASC, id ASC",
             (awb,),
         ).fetchall()
+        outbox = conn.execute(
+            "SELECT idempotency_key, action, status, attempts, last_error, updated_at "
+            "FROM pending_writes WHERE awb = ? ORDER BY id DESC",
+            (awb,),
+        ).fetchall()
         convs = conn.execute(
             "SELECT id, language, state, pending_action, reminder_sent, escalated_to_ops, "
             "escalation_reason, human_takeover, opted_out, closed, created_at, updated_at "
@@ -105,6 +110,7 @@ async def get_shipment_detail(awb: str, request: Request):
     return {
         "shipment": dict(ship),
         "timeline": [dict(t) for t in timeline],
+        "outbox": [dict(o) for o in outbox],
         "conversations": conv_list,
     }
 
