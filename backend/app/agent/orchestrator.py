@@ -217,6 +217,9 @@ class ConversationOrchestrator:
             self._escalate(conversation_id, awb, reason="abuse", close=True)
             return {"messages": [{"text": reply}], "action": "close_politely"}
 
+        if intent == Intent.STOP:
+            return await self._handle_stop(conversation_id, awb, lang, api_key)
+
         # Discount / refund request -> never promise!
         if intent == Intent.DISCOUNT_OR_REFUND_REQUEST:
             reply = tpl.no_promise_reply(lang)
@@ -322,19 +325,62 @@ class ConversationOrchestrator:
         conv, ship = self._load_conv_and_ship(conversation_id)
         if not conv or not ship:
             raise KeyError(f"Conversation not found: {conversation_id}")
-        if conv["opted_out"] or ship["opted_out"] or conv["human_takeover"] or conv["closed"]:
+        if (
+            conv["opted_out"]
+            or ship["opted_out"]
+            or conv["human_takeover"]
+            or conv["closed"]
+            or self._is_opted_out(conv["awb"])
+        ):
             return {"messages": [], "action": "suppressed"}
 
         if conv["reminder_sent"] == 0:
             msg = tpl.reminder_message(conv["language"], ship["brand"] or "Dellivery", conv["awb"])
-            self._save_message(conversation_id, "bot", msg, intent="REMINDER")
-            self._update_conv(conversation_id, reminder_sent=1)
-            self._add_timeline(conv["awb"], "REMINDER_SENT", "Single automated reminder sent")
-            return {"messages": [{"text": msg}], "action": "reminder_sent"}
+            with self.db.connect() as conn:
+                claim = conn.execute(
+                    """
+                    UPDATE conversations
+                    SET reminder_sent = 1, updated_at = ?
+                    WHERE id = ? AND reminder_sent = 0 AND opted_out = 0
+                        AND human_takeover = 0 AND closed = 0
+                        AND NOT EXISTS (
+                            SELECT 1 FROM opt_outs WHERE opt_outs.awb = conversations.awb
+                        )
+                    """,
+                    (utc_now_iso(), conversation_id),
+                )
+                if claim.rowcount == 1:
+                    now = utc_now_iso()
+                    conn.execute(
+                        "INSERT INTO messages (conversation_id, sender, text, intent, created_at) "
+                        "VALUES (?, 'bot', ?, 'REMINDER', ?)",
+                        (conversation_id, msg, now),
+                    )
+                    conn.execute(
+                        "INSERT INTO timeline_events (awb, event, detail, source, event_at) "
+                        "VALUES (?, 'REMINDER_SENT', 'Single automated reminder sent', 'local', ?)",
+                        (conv["awb"], now),
+                    )
+                    return {"messages": [{"text": msg}], "action": "reminder_sent"}
 
-        # Second call -> NEVER send another reminder; escalate to ops team.
-        self._escalate(conversation_id, conv["awb"], reason="no_reply", close=True)
-        return {"messages": [], "action": "escalated_no_reply"}
+        # A concurrent request may have won the reminder claim after our initial read.
+        conv, ship = self._load_conv_and_ship(conversation_id)
+        if (
+            not conv
+            or not ship
+            or conv["opted_out"]
+            or ship["opted_out"]
+            or conv["human_takeover"]
+            or conv["closed"]
+            or self._is_opted_out(conv["awb"])
+        ):
+            return {"messages": [], "action": "suppressed"}
+
+        # Second call -> NEVER send another reminder; escalate to ops afterwards.
+        if conv["reminder_sent"]:
+            self._escalate(conversation_id, conv["awb"], reason="no_reply", close=True)
+            return {"messages": [], "action": "escalated_no_reply"}
+        return {"messages": [], "action": "suppressed"}
 
     # --- Internal flows ---
     async def _extract_with_privacy(
@@ -600,13 +646,33 @@ class ConversationOrchestrator:
         except TmsValidationError as exc:
             if exc.code == "NOT_SERVICEABLE":
                 reply = tpl.reject_pincode(lang, payload.get("pincode", ""), invalid_format=False)
-                self._update_conv(conversation_id, state="collecting_address")
+                self._update_conv(
+                    conversation_id,
+                    state="collecting_address",
+                    pending_action="address",
+                    pending_payload_json=json.dumps(
+                        {
+                            "line1": payload.get("line1"),
+                            "landmark": payload.get("landmark"),
+                            "city": payload.get("city"),
+                            "pincode": None,
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
                 self._save_message(conversation_id, "bot", reply, intent="ADDRESS_UPDATE")
                 return {"messages": [{"text": reply}], "action": "rejected_unserviceable_pincode"}
             if exc.code == "BAD_DATE":
                 valid_dates = [d.isoformat() for d in next_valid_dates(self._ref_now())]
                 reply = tpl.ask_reattempt_details(lang, valid_dates, error=str(exc))
-                self._update_conv(conversation_id, state="collecting_reschedule")
+                self._update_conv(
+                    conversation_id,
+                    state="collecting_reschedule",
+                    pending_action="reattempt",
+                    pending_payload_json=json.dumps(
+                        {"date": None, "slot": payload.get("slot")}
+                    ),
+                )
                 self._save_message(conversation_id, "bot", reply, intent="RESCHEDULE")
                 return {"messages": [{"text": reply}], "action": "validation_failed"}
             self._escalate(conversation_id, awb, reason=f"tms_validation:{exc.code}", close=False)

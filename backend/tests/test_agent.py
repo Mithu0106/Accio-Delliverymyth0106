@@ -1,16 +1,19 @@
 """Tests for PII masking, IST/Sunday validators, STOP safety, and full agent flows."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
 
 from app.agent.orchestrator import ConversationOrchestrator
+from app.agent.intents import ExtractedTurn, Intent
 from app.agent.validators import is_stop_request, resolve_reattempt_date, sanitize_outbound_reply
 from app.ai.fallback import FallbackProvider
 from app.ai.pii import mask_for_llm, mask_phone
+from app.ai.provider import LLMUsage
 from app.db import Database
-from app.tms.client import TmsClient
+from app.tms.client import TmsClient, TmsValidationError
 from app.tms.schemas import TmsAddress, TmsCustomer, TmsNdrEvent
 from app.tms.writeback import WritebackService
 
@@ -156,6 +159,35 @@ async def test_stop_calls_opt_out_and_suppresses_all_future_messages():
 
 
 @pytest.mark.asyncio
+async def test_llm_stop_intent_persists_opt_out():
+    transport, state = _mock_tms_transport()
+    orch, client, _ = _make_orch(transport)
+
+    class StopIntentProvider:
+        async def extract_intent(self, **_kwargs):
+            return (
+                ExtractedTurn(intent=Intent.STOP, source="gemini"),
+                LLMUsage(provider="gemini", model="test"),
+            )
+
+    orch.llm_provider = StopIntentProvider()
+    orch.force_llm = True
+    try:
+        cid = orch.start_conversation(
+            _sample_ndr("DLV_LLM_STOP"), eval_mode=True, tms_api_key="eval-k"
+        )["conversation_id"]
+        text = "Could you discontinue these messages?"
+        assert not is_stop_request(text)
+
+        result = await orch.handle_customer_message(cid, text)
+
+        assert result["action"] == "opt_out"
+        assert state["shipments"]["DLV_LLM_STOP"]["opted_out"] is True
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_abuse_closes_politely_with_no_writeback():
     transport, state = _mock_tms_transport()
     orch, client, _ = _make_orch(transport)
@@ -253,5 +285,113 @@ async def test_prepaid_and_rto_and_single_reminder():
         rem2 = orch.send_reminder(c3)
         assert rem2["action"] == "escalated_no_reply"
         assert rem2["messages"] == []
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stale_reminder_snapshot_cannot_send_duplicate():
+    transport, _ = _mock_tms_transport()
+    orch, client, db = _make_orch(transport)
+    try:
+        cid = orch.start_conversation(
+            _sample_ndr("DLV_REMINDER_RACE"), eval_mode=True, tms_api_key="eval-k"
+        )["conversation_id"]
+        stale_snapshot = orch._load_conv_and_ship(cid)
+        load_count = 0
+        original_load = orch._load_conv_and_ship
+
+        def load_with_stale_second_read(conversation_id):
+            nonlocal load_count
+            load_count += 1
+            if load_count <= 2:
+                return stale_snapshot
+            return original_load(conversation_id)
+
+        orch._load_conv_and_ship = load_with_stale_second_read
+        first = orch.send_reminder(cid)
+        second = orch.send_reminder(cid)
+
+        assert first["action"] == "reminder_sent"
+        assert second["action"] == "escalated_no_reply"
+        with db.connect() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS count FROM messages "
+                "WHERE conversation_id = ? AND intent = 'REMINDER'",
+                (cid,),
+            ).fetchone()["count"]
+        assert count == 1
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tms_validation_errors_clear_rejected_pending_fields():
+    transport, _ = _mock_tms_transport()
+    orch, client, db = _make_orch(transport)
+
+    async def fail_writeback(**kwargs):
+        if kwargs["action"] == "reattempt":
+            raise TmsValidationError("Date rejected", code="BAD_DATE")
+        raise TmsValidationError("Pincode rejected", code="NOT_SERVICEABLE")
+
+    orch.writeback.execute = fail_writeback
+    try:
+        reattempt_id = orch.start_conversation(
+            _sample_ndr("DLV_BAD_DATE"), eval_mode=True, tms_api_key="eval-k"
+        )["conversation_id"]
+        address_id = orch.start_conversation(
+            _sample_ndr("DLV_BAD_PIN", reason="ADDRESS_ISSUE"),
+            eval_mode=True,
+            tms_api_key="eval-k",
+        )["conversation_id"]
+        orch._update_conv(
+            reattempt_id,
+            state="awaiting_confirmation",
+            pending_action="reattempt",
+            pending_payload_json=json.dumps({"date": "2026-12-24", "slot": "morning"}),
+        )
+        orch._update_conv(
+            address_id,
+            state="awaiting_confirmation",
+            pending_action="address",
+            pending_payload_json=json.dumps(
+                {
+                    "line1": "22B Lotus Residency",
+                    "landmark": "City Mall",
+                    "city": "Pune",
+                    "pincode": "411014",
+                }
+            ),
+        )
+
+        result_date = await orch.handle_customer_message(reattempt_id, "yes")
+        result_pin = await orch.handle_customer_message(address_id, "yes")
+        assert result_date["action"] == "validation_failed"
+        assert result_pin["action"] == "rejected_unserviceable_pincode"
+
+        with db.connect() as conn:
+            date_conv = conn.execute(
+                "SELECT state, pending_action, pending_payload_json FROM conversations WHERE id = ?",
+                (reattempt_id,),
+            ).fetchone()
+            pin_conv = conn.execute(
+                "SELECT state, pending_action, pending_payload_json FROM conversations WHERE id = ?",
+                (address_id,),
+            ).fetchone()
+        assert date_conv["state"] == "collecting_reschedule"
+        assert date_conv["pending_action"] == "reattempt"
+        assert json.loads(date_conv["pending_payload_json"]) == {
+            "date": None,
+            "slot": "morning",
+        }
+        assert pin_conv["state"] == "collecting_address"
+        assert pin_conv["pending_action"] == "address"
+        assert json.loads(pin_conv["pending_payload_json"]) == {
+            "line1": "22B Lotus Residency",
+            "landmark": "City Mall",
+            "city": "Pune",
+            "pincode": None,
+        }
     finally:
         await client.aclose()
