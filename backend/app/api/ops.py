@@ -163,26 +163,26 @@ async def ops_reply(conversation_id: str, payload: OpsReplyRequest, request: Req
 async def get_metrics(request: Request):
     db = request.app.state.db
     with db.connect() as conn:
-        total_shipments = conn.execute("SELECT COUNT(*) FROM shipments").fetchone()[0]
-        contacted = conn.execute("SELECT COUNT(DISTINCT awb) FROM conversations").fetchone()[0]
+        total_shipments = conn.execute("SELECT COUNT(*) AS cnt FROM shipments").fetchone()["cnt"]
+        contacted = conn.execute("SELECT COUNT(DISTINCT awb) AS cnt FROM conversations").fetchone()["cnt"]
         resolved = conn.execute(
-            "SELECT COUNT(*) FROM shipments WHERE resolution_status = 'resolved'"
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS cnt FROM shipments WHERE resolution_status = 'resolved'"
+        ).fetchone()["cnt"]
         rto = conn.execute(
-            "SELECT COUNT(*) FROM shipments WHERE resolution_status = 'rto'"
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS cnt FROM shipments WHERE resolution_status = 'rto'"
+        ).fetchone()["cnt"]
         opted_out = conn.execute(
-            "SELECT COUNT(*) FROM shipments WHERE resolution_status = 'opted_out'"
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS cnt FROM shipments WHERE resolution_status = 'opted_out'"
+        ).fetchone()["cnt"]
         escalated = conn.execute(
-            "SELECT COUNT(*) FROM shipments WHERE resolution_status = 'escalated'"
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS cnt FROM shipments WHERE resolution_status = 'escalated'"
+        ).fetchone()["cnt"]
         res_times_rows = conn.execute(
             "SELECT created_at, resolved_at FROM shipments WHERE resolution_status = 'resolved' AND resolved_at IS NOT NULL"
         ).fetchall()
         total_ai_cost = conn.execute(
-            "SELECT COALESCE(SUM(estimated_cost_inr), 0.0) FROM ai_usage"
-        ).fetchone()[0]
+            "SELECT COALESCE(SUM(estimated_cost_inr), 0.0) AS total FROM ai_usage"
+        ).fetchone()["total"]
         by_reason = conn.execute(
             "SELECT reason_code, COUNT(*) AS cnt FROM shipments GROUP BY reason_code"
         ).fetchall()

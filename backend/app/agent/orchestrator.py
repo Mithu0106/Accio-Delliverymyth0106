@@ -535,7 +535,14 @@ class ConversationOrchestrator:
         res = await self.tms_client.check_pincode(pincode, api_key=api_key)
         with self.db.connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO pincode_cache (pincode, valid, serviceable, checked_at) VALUES (?, ?, ?, ?)",
+                """
+                INSERT INTO pincode_cache (pincode, valid, serviceable, checked_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (pincode) DO UPDATE SET
+                    valid = EXCLUDED.valid,
+                    serviceable = EXCLUDED.serviceable,
+                    checked_at = EXCLUDED.checked_at
+                """,
                 (pincode, 1 if res.valid else 0, 1 if res.serviceable else 0, utc_now_iso()),
             )
         return res.is_usable
@@ -689,7 +696,11 @@ class ConversationOrchestrator:
         now = utc_now_iso()
         with self.db.connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO opt_outs (awb, reason, tms_synced, created_at) VALUES (?, ?, ?, ?)",
+                """
+                INSERT INTO opt_outs (awb, reason, tms_synced, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (awb) DO NOTHING
+                """,
                 (awb, reason, 1 if tms_synced else 0, now),
             )
             conn.execute(

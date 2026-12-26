@@ -23,7 +23,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
-    # Database
+    # Database: set DATABASE_URL (Neon / Supabase Postgres) for production persistence;
+    # falls back to local SQLite (DATABASE_PATH) when DATABASE_URL is empty.
+    database_url: str = ""
     database_path: str = "./dellivery.db"
 
     # Eval hooks toggle

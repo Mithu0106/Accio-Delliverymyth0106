@@ -24,5 +24,9 @@ services:
         value: gemini-2.5-flash
       - key: EVAL_MODE
         value: "true"
+      # Set to your free Neon or Supabase Postgres connection string (?sslmode=require)
+      - key: DATABASE_URL
+        sync: false
+      # Fallback only if DATABASE_URL is unset
       - key: DATABASE_PATH
         value: /tmp/dellivery.db

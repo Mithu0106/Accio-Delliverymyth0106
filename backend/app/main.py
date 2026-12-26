@@ -28,7 +28,7 @@ def create_app(
 ) -> FastAPI:
     configure_logging()
     cfg = settings or get_settings()
-    db = Database(cfg.database_path)
+    db = Database(cfg.database_path, url=cfg.database_url)
     owns_tms = tms_client is None
     client = tms_client or TmsClient(
         base_url=cfg.tms_base_url,
@@ -91,6 +91,7 @@ def create_app(
             "status": "ok",
             "eval_mode": cfg.eval_mode,
             "llm_provider": provider.name,
+            "database": db.backend,
         }
 
     app.include_router(eval_api.router)

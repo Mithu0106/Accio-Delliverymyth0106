@@ -1,0 +1,22 @@
+name: Keep API Warm
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        env:
+          # Set repository Variable (Settings -> Secrets and variables -> Actions -> Variables)
+          # named HEALTH_URL to e.g. https://YOUR-APP.onrender.com/health
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::warning::HEALTH_URL variable is not set. Add it under Settings -> Secrets and variables -> Actions -> Variables (e.g. https://YOUR-APP.onrender.com/health)."
+            exit 0
+          fi
+          curl -f --retry 2 --max-time 60 "$HEALTH_URL"
