@@ -1,6 +1,84 @@
 # Dellivery — AI-Powered NDR Rescue System
 
 A production-minded, **₹0-budget** prototype that contacts COD failed-delivery (NDR) customers via web chat in **English, Hindi, Hinglish, and Tamil**, validates every business rule deterministically in Python, writes safe idempotent updates back to the Dellivery TMS sandbox, and gives operations staff a real-time dashboard with human takeover.
+# Dellivery NDR Rescue
+
+**Live demo:** https://dellivery-ndr-rescue-tmf6.onrender.com
+(Free hosting: the first request may take 50 seconds or more.)
+
+## The problem
+
+About 18% of COD orders fail on the first delivery attempt. Each return-to-origin (RTO) costs the brand ₹150–200. The agent contacts the customer, fixes the problem and writes the result to the transport management system (TMS).
+
+## What it does
+
+- Chats in English, Hinglish, Hindi and Tamil
+- Reschedules delivery (today to +3 days IST, no Sundays)
+- Corrects addresses after checking the pincode
+- Switches COD to prepaid, or confirms RTO
+- Sends one reminder, then escalates to the ops team
+- Honours `STOP`, and lets staff take over a chat
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Chat[Customer chat] --> API[FastAPI]
+    Ops[Ops console] --> API
+    API --> Orch[State machine]
+    Orch --> Mask[PII masking] --> Rules[Rules]
+    Rules -->|unclear only| LLM[Gemini or fallback]
+    Orch --> WB[Write-back outbox] --> TMS[TMS sandbox]
+    Orch --> DB[(SQLite)]
+```
+
+| Design choice | Reason |
+|---|---|
+| The LLM only extracts structured data; Python takes actions | The model cannot call the TMS or invent offers |
+| Rules run before the LLM | Simple replies cost nothing and are predictable |
+| Confirm before writing | Avoids acting on a misunderstanding |
+| Idempotency key, outbox and read-back check | Guards against double-booking when a response is lost |
+| Rate limiter per API key | Stays under the TMS limit of 30 requests per minute |
+
+## Privacy and safety
+
+- Phone numbers, emails, UPI IDs, pincodes and addresses are masked before any Gemini call.
+- Logs redact API keys, tokens and phone numbers.
+- Outgoing replies are checked for refund, discount and free-delivery promises.
+- Opted-out customers receive no further messages.
+
+## Setup
+
+**Stack:** Python, FastAPI, HTTPX, SQLite, React, Vite, Gemini API.
+
+Set `GEMINI_API_KEY` in `.env` (never commit this file).
+
+<!-- TODO: add your install and run commands, and the env flag that enables the eval endpoints -->
+
+## Test hooks
+
+| Endpoint | Body |
+|---|---|
+| `POST /api/eval/conversations` | `{"awb", "tms_api_key"}` |
+| `POST /api/eval/conversations/{id}/messages` | `{"text"}` |
+
+## Evaluation
+
+```bash
+backend\.venv\Scripts\python eval\run_eval.py
+```
+
+The rules-only engine passes 300/300 supplied sample conversations (first run: 259/300).
+
+**Read this score with care:** the rules were tuned on these same samples, and Gemini was not tested with a real key. Accuracy on unseen messages is unknown.
+
+## Known limitations
+
+- Prototype only, not for real users.
+- SQLite on a free host can lose data on restart or redeploy. Production would use a hosted database.
+- Unusual address formats may need a follow-up question.
+- TMS webhooks are not used; the app relies on polling.
+- No voice calls or real WhatsApp integration.
 
 ## Documentation
 - [docs/discovery.md](docs/discovery.md) — requirements, verified TMS schemas, dataset stats, and risks (≤2 pages)
